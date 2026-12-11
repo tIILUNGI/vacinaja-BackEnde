@@ -23,7 +23,7 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT UNIQUE NOT NULL,
     password TEXT NOT NULL,
-    role TEXT CHECK(role IN ('admin', 'enfermeiro')) DEFAULT 'enfermeiro',
+    role TEXT DEFAULT 'enfermeiro',
     nome_completo TEXT NOT NULL,
     email TEXT,
     activated BOOLEAN DEFAULT 1,
@@ -134,6 +134,37 @@ db.exec(`
 `);
 
 // Migracoes leves para bases de dados ja existentes (Render/volume persistente)
+
+try {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").get() as any;
+  const sql = String(row?.sql || '');
+  if (sql.includes("CHECK(role IN ('admin', 'enfermeiro'))")) {
+    db.exec(`
+      BEGIN TRANSACTION;
+      CREATE TABLE users_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT UNIQUE NOT NULL,
+        password TEXT NOT NULL,
+        role TEXT DEFAULT 'enfermeiro',
+        nome_completo TEXT,
+        email TEXT,
+        profile_picture TEXT,
+        activated INTEGER DEFAULT 0,
+        temporary_password TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+      INSERT INTO users_new (id,username,password,role,nome_completo,email,profile_picture,activated,temporary_password,created_at)
+      SELECT id,username,password,role,nome_completo,email,profile_picture,activated,temporary_password,created_at FROM users;
+      DROP TABLE users;
+      ALTER TABLE users_new RENAME TO users;
+      COMMIT;
+    `);
+    console.log('Migracao: tabela users atualizada para suportar novos perfis.');
+  }
+} catch (e) {
+  try { db.exec('ROLLBACK'); } catch {}
+  console.error('Migracao users falhou:', e);
+}
 const ensureColumn = (table: string, column: string, definition: string) => {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all() as any[];
   if (!columns.some((c) => c.name === column)) {
@@ -452,7 +483,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/auth/register", (req, res) => {
+  app.post("/api/auth/register", authenticate, requireAdmin, (req, res) => {
     const { username, password, nome_completo, email } = req.body || {};
     try {
       if (!username || !/^[A-Za-z0-9._-]{3,30}$/.test(String(username).trim())) return res.status(400).json({ error: 'Username invalido (3-30 caracteres: letras, numeros, ponto, hifen ou underscore).' });
@@ -482,7 +513,8 @@ async function startServer() {
       if (!username || String(username).trim().length < 3) return res.status(400).json({ error: 'Username invalido (minimo 3 caracteres).' });
       if (!/^[A-Za-z0-9._-]{3,30}$/.test(String(username).trim())) return res.status(400).json({ error: 'Username invalido. Use letras, numeros, ponto, hifen ou underscore.' });
       if (!nome_completo || String(nome_completo).trim().length < 3) return res.status(400).json({ error: 'Nome completo invalido.' });
-      if (!['admin','enfermeiro'].includes(role)) return res.status(400).json({ error: 'Perfil invalido.' });
+      const allowedRoles = ['admin','medico','enfermeiro','laboratorio'];
+    if (!allowedRoles.includes(role)) return res.status(400).json({ error: 'Perfil invalido.' });
       if (!password || String(password).length < 6) return res.status(400).json({ error: 'Palavra-passe deve ter no minimo 6 caracteres.' });
       if (temporary_password && String(temporary_password).length < 6) return res.status(400).json({ error: 'Palavra-passe temporaria deve ter no minimo 6 caracteres.' });
       if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email))) return res.status(400).json({ error: 'Email invalido.' });
@@ -513,7 +545,8 @@ async function startServer() {
     try {
       if (!username || String(username).trim().length < 3) return res.status(400).json({ error: 'Username invalido (minimo 3 caracteres).' });
       if (!nome_completo || String(nome_completo).trim().length < 3) return res.status(400).json({ error: 'Nome completo invalido.' });
-      if (!['admin','enfermeiro'].includes(role)) return res.status(400).json({ error: 'Perfil invalido.' });
+      const allowedRoles = ['admin','medico','enfermeiro','laboratorio'];
+    if (!allowedRoles.includes(role)) return res.status(400).json({ error: 'Perfil invalido.' });
       if (password && String(password).length < 6) return res.status(400).json({ error: 'Palavra-passe deve ter no minimo 6 caracteres.' });
       if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email))) return res.status(400).json({ error: 'Email invalido.' });
 
