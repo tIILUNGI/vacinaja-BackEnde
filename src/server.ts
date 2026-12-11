@@ -663,121 +663,175 @@ async function startServer() {
   });
 
   // Consulta de dados por BI/NIF (preenchimento automatico do cadastro)
-  app.get("/api/lookup/bi/:bi", authenticate, async (req, res) => {
-    const check = validateAngolanBI(req.params.bi);
-    if (!check.ok) {
-      return res.status(400).json({ error: check.error, code: 'BI_INVALIDO' });
+  
+async function lookupAgtPortal(bi: string) {
+  const pageUrl = 'https://portaldocontribuinte.minfin.gov.ao/consultar-nif-do-contribuinte';
+  const getRes = await fetch(pageUrl, { headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'text/html' } });
+  const html = await getRes.text();
+  const viewStateMatch = html.match(/name="javax\.faces\.ViewState"[^>]*value="([^"]+)"/);
+  const formActionMatch = html.match(/<form id="j_id_2x"[^>]*action="([^"]*)"/);
+  const btnMatch = html.match(/name="(j_id_2x:j_id_[^"]+)"[^>]*class="ui-button/);
+  if (!viewStateMatch) return { found: false, manual: true, message: 'N?o foi poss?vel iniciar consulta no portal AGT. Preencha manualmente.' };
+  const viewState = viewStateMatch[1];
+  const action = formActionMatch ? new URL(formActionMatch[1], pageUrl).toString() : pageUrl;
+  const btn = btnMatch ? btnMatch[1] : 'j_id_2x:j_id_34';
+
+  const body = new URLSearchParams();
+  body.set('javax.faces.partial.ajax', 'true');
+  body.set('javax.faces.source', btn);
+  body.set('javax.faces.partial.execute', 'j_id_2x');
+  body.set('javax.faces.partial.render', 'showpanelNIF');
+  body.set(btn, btn);
+  body.set('j_id_2x', 'j_id_2x');
+  body.set('j_id_2x:txtNIFNumber', bi);
+  body.set('j_id_2x_SUBMIT', '1');
+  body.set('javax.faces.ViewState', viewState);
+
+  const postRes = await fetch(action, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      'Faces-Request': 'partial/ajax',
+      'X-Requested-With': 'XMLHttpRequest',
+      'User-Agent': 'Mozilla/5.0',
+      'Referer': pageUrl,
+    },
+    body: body.toString(),
+  });
+  const xml = await postRes.text();
+  const updates = Array.from(xml.matchAll(/<update[^>]*><!\[CDATA\[([\s\S]*?)\]\]><\/update>/g)).map((m: any) => m[1]).join('\n');
+  const text = updates
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr|li|h\d|td|th)>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"')
+    .replace(/\s+\n/g, '\n').replace(/\n\s+/g, '\n').replace(/[ \t]{2,}/g, ' ')
+    .trim();
+
+  if (!text || /n[?a]o\s+foi\s+encontrad|inexistente|inv[?a]lido|nenhum registo/i.test(text)) {
+    return { found: false, manual: true, message: 'NIF n?o encontrado no portal AGT. Preencha os dados manualmente.', raw: text.slice(0,500) };
+  }
+  const pick = (labels: string[]) => {
+    for (const label of labels) {
+      const m = text.match(new RegExp(label + '\\s*:?\\s*([^\\n]+)', 'i'));
+      if (m && m[1]) return m[1].trim();
     }
-    const bi = check.value!;
+    return '';
+  };
+  const nome = pick(['Nome Completo', 'Nome', 'Denomina??o', 'Denominacao', 'Firma', 'Nome/Raz?o Social']);
+  const nif = pick(['NIF', 'N?mero de Identifica??o Fiscal', 'Numero de Identificacao Fiscal']) || bi;
+  if (!nome) {
+    return { found: false, manual: true, message: 'Portal AGT consultado, mas n?o foi poss?vel extrair os dados automaticamente. Preencha manualmente.', raw: text.slice(0,800) };
+  }
+  return { found: true, source: 'agt_portal', bi, nif, nome_completo: nome, raw_text: text.slice(0,800) };
+}
 
-    // 1) Base de dados local (paciente ja cadastrado)
-    const local = db.prepare("SELECT * FROM pacientes WHERE numero_identificacao = ? LIMIT 1").get(bi) as any;
-    if (local) {
-      return res.json({
-        found: true,
-        source: 'local',
-        provincia_detectada: check.provincia || null,
-        message: 'Dados encontrados no cadastro local do posto.',
-        patient: {
-          nome: local.nome,
-          data_nascimento: local.data_nascimento,
-          sexo: local.sexo,
-          localidade: local.localidade,
-          provincia: local.provincia,
-          contacto_responsavel: local.contacto_responsavel,
-          numero_identificacao: local.numero_identificacao,
-        },
-      });
+app.get("/api/lookup/bi/:bi", authenticate, async (req, res) => {
+  const raw = String(req.params.bi || "").trim().toUpperCase();
+  const bi = normalizeBI(raw);
+  const biCheck = validateAngolanBI(bi);
+  if (!biCheck.ok) {
+    return res.status(400).json({ found: false, error: biCheck.error || "n?mero do bilhete incorrecto" });
+  }
+
+  const local = db.prepare("SELECT id, bi, nome_completo, data_nascimento, genero, provincia, municipio, telefone FROM pacientes WHERE bi = ?").get(bi) as any;
+  if (local) {
+    return res.json({
+      found: true,
+      source: "local",
+      patient_id: local.id,
+      bi,
+      nif: bi,
+      nome_completo: local.nome_completo,
+      data_nascimento: local.data_nascimento,
+      genero: local.genero,
+      provincia: local.provincia || biCheck.provincia || "",
+      municipio: local.municipio || "",
+      telefone: local.telefone || "",
+    });
+  }
+
+  // Consulta autom?tica pelo portal p?blico AGT (quando ativado)
+  if (env.nifLookupProvider === 'agt_portal' || env.nifLookupUrl === 'agt_portal') {
+    try {
+      const result = await lookupAgtPortal(bi);
+      return res.json(result);
+    } catch (err: any) {
+      return res.json({ found: false, source: 'agt_portal', bi, nif: bi, manual: true, message: 'Falha ao consultar portal AGT. Tente novamente ou preencha manualmente.' });
     }
+  }
 
-    // 2) Fornecedor externo de consulta NIF/AGT (se configurado)
-    if (env.nifLookupUrl) {
-      try {
-        const url = new URL(env.nifLookupUrl);
-        url.searchParams.set('nif', bi);
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), Math.max(1500, env.nifLookupTimeoutMs));
-        let response: globalThis.Response;
-        try {
-          response = await fetch(url, {
-            method: 'GET',
-            headers: {
-              Accept: 'application/json',
-              ...(env.nifLookupApiKey ? { Authorization: `Bearer ${env.nifLookupApiKey}` } : {}),
-            },
-            signal: controller.signal,
-          });
-        } finally {
-          clearTimeout(timer);
-        }
-
-        if (response.ok) {
-          const payload = await response.json().catch(() => null);
-          const patient = payload ? mapLookupPayload(payload, bi) : null;
-          if (patient) {
-            return res.json({
-              found: true,
-              source: 'agt',
-              provincia_detectada: check.provincia || null,
-              message: 'Dados obtidos automaticamente na consulta NIF/AGT.',
-              patient,
-            });
-          }
-        } else if (response.status === 404) {
-          return res.json({
-            found: false,
-            source: 'agt',
-            manual: true,
-            provincia_detectada: check.provincia || null,
-            message: 'NIF/BI nao encontrado na base da AGT. Preencha os dados manualmente.',
-          });
-        }
-      } catch (e: any) {
-        console.warn('[LOOKUP] Falha na consulta NIF/AGT:', e?.message || e);
-        // continua para a resposta de preenchimento manual
-      }
-    }
-
-    // 3) Sem fornecedor configurado / indisponivel
+  if (!env.nifLookupUrl) {
     return res.json({
       found: false,
-      source: 'none',
+      source: "none",
+      bi,
+      nif: bi,
       manual: true,
-      provincia_detectada: check.provincia || null,
-      message: env.nifLookupUrl
-        ? 'Consulta automática indisponível neste momento. Preencha os dados manualmente ou consulte no Portal do Contribuinte: https://portaldocontribuinte.minfin.gov.ao/consultar-nif-do-contribuinte'
-        : 'Consulta automática AGT/NIF não configurada. Preencha os dados manualmente ou consulte no Portal do Contribuinte: https://portaldocontribuinte.minfin.gov.ao/consultar-nif-do-contribuinte',
+      message: 'Consulta autom?tica AGT/NIF n?o configurada. Preencha os dados manualmente ou consulte no Portal do Contribuinte: https://portaldocontribuinte.minfin.gov.ao/consultar-nif-do-contribuinte',
     });
-  });
+  }
 
-  // Consulta pública do cartão por BI (sem autenticação).
-  // Retorna apenas dados necessários para visualização do cartão.
-  app.get("/api/public/cartao/:bi", (req, res) => {
-    const check = validateAngolanBI(req.params.bi);
-    if (!check.ok) {
-      return res.status(400).json({ error: check.error, code: 'BI_INVALIDO' });
+  // Consulta externa configurada por NIF_LOOKUP_API_URL / NIF_LOOKUP_API_KEY.
+  try {
+    const url = new URL(env.nifLookupUrl);
+    if (env.nifLookupProvider === "query" || url.searchParams.has("bi") || url.searchParams.has("nif")) {
+      url.searchParams.set("bi", bi);
+      url.searchParams.set("nif", bi);
+    } else {
+      url.pathname = `${url.pathname.replace(/\/$/, "")}/${encodeURIComponent(bi)}`;
     }
-    const bi = check.value!;
-    const patient = db.prepare(
-      "SELECT id, nome, data_nascimento, sexo, numero_identificacao, provincia, localidade FROM pacientes WHERE numero_identificacao = ? LIMIT 1"
-    ).get(bi) as any;
-    if (!patient) {
-      return res.status(404).json({ error: "Nenhum registo encontrado para este Bilhete de Identidade.", code: 'NAO_ENCONTRADO' });
-    }
-    const history = db.prepare(`
-      SELECT a.id, a.numero_dose, a.data_administracao, a.hora_administracao,
-             v.nome as vacina_nome, f.lote as lote
-      FROM administracoes a
-      JOIN vacinas v ON a.vacina_id = v.id
-      LEFT JOIN frascos_stock f ON a.frasco_id = f.id
-      WHERE a.paciente_id = ?
-      ORDER BY a.data_administracao DESC, a.id DESC
-    `).all(patient.id);
-    res.json({ found: true, patient, history });
-  });
 
-  // Patients API
-  app.get("/api/pacientes", authenticate, (req, res) => {
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (env.nifLookupApiKey) {
+      headers.Authorization = `Bearer ${env.nifLookupApiKey}`;
+      headers["X-API-Key"] = env.nifLookupApiKey;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), env.nifLookupTimeoutMs);
+    const response = await fetch(url, { headers, signal: controller.signal });
+    clearTimeout(timeout);
+
+    if (!response.ok) {
+      return res.json({ found: false, source: "external", bi, nif: bi, manual: true, message: "Consulta NIF/AGT indispon?vel. Preencha os dados manualmente." });
+    }
+
+    const payload = await response.json().catch(() => ({} as any));
+    const root = (payload && typeof payload === "object") ? payload as any : {};
+    const record = (root.data && typeof root.data === "object") ? root.data : (root.result && typeof root.result === "object" ? root.result : root);
+
+    const fullName = String(record.nome || record.name || record.full_name || record.nome_completo || [record.first_name, record.middle_name, record.last_name].filter(Boolean).join(" ") || "").trim();
+    const birth = String(record.data_nascimento || record.birth_date || record.birthDate || record.dataNascimento || "").slice(0, 10);
+    const genderRaw = String(record.sexo || record.gender || record.genero || "").trim().toLowerCase();
+    const genero = genderRaw.startsWith("m") ? "M" : genderRaw.startsWith("f") ? "F" : "";
+    const provincia = String(record.provincia || record.province || biCheck.provincia || '' || "").trim();
+    const municipio = String(record.municipio || record.municipality || record.localidade || "").trim();
+    const telefone = String(record.telefone || record.phone || record.mobile || "").trim();
+
+    const found = Boolean(fullName || birth || genero || municipio || telefone);
+    return res.json({
+      found,
+      source: "external",
+      bi,
+      nif: bi,
+      nome_completo: fullName,
+      data_nascimento: birth,
+      genero,
+      provincia: provincia || biCheck.provincia || "",
+      municipio,
+      telefone,
+      manual: !found,
+      message: found ? "Dados obtidos pelo servi?o NIF configurado." : "NIF n?o encontrado no servi?o configurado. Preencha manualmente.",
+    });
+  } catch (err: any) {
+    return res.json({ found: false, source: "external", bi, nif: bi, manual: true, message: "Falha na consulta NIF/AGT. Preencha os dados manualmente." });
+  }
+});
+
+app.get("/api/pacientes", authenticate, (req, res) => {
     const q = req.query.q as string;
     let patients;
     if (q) {
