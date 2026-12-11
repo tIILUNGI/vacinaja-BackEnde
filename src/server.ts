@@ -745,8 +745,8 @@ async function startServer() {
       manual: true,
       provincia_detectada: check.provincia || null,
       message: env.nifLookupUrl
-        ? 'Consulta automatica indisponivel neste momento. Preencha os dados manualmente.'
-        : 'Consulta automatica AGT/NIF nao configurada. Preencha os dados manualmente ou configure NIF_LOOKUP_API_URL.',
+        ? 'Consulta automática indisponível neste momento. Preencha os dados manualmente ou consulte no Portal do Contribuinte: https://portaldocontribuinte.minfin.gov.ao/consultar-nif-do-contribuinte'
+        : 'Consulta automática AGT/NIF não configurada. Preencha os dados manualmente ou consulte no Portal do Contribuinte: https://portaldocontribuinte.minfin.gov.ao/consultar-nif-do-contribuinte',
     });
   });
 
