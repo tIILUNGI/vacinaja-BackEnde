@@ -23,6 +23,10 @@ export const env = {
   nifLookupTimeoutMs: parseInt(process.env.NIF_LOOKUP_TIMEOUT_MS || '7000', 10),
   nifLookupProvider: process.env.NIF_LOOKUP_PROVIDER || 'auto',
 
+  // PostgreSQL (Render). Se DATABASE_URL estiver definido, usa Postgres.
+  databaseUrl: process.env.DATABASE_URL || '',
+  databaseSsl: process.env.DATABASE_SSL === 'true' || (process.env.DATABASE_URL || '').includes('render.com'),
+
   isProduction: (process.env.NODE_ENV || 'development') === 'production',
 };
 
