@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: vacina-ja-api
+    env: node
+    rootDir: backend
+    buildCommand: npm install && npm run build
+    startCommand: npm run start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_PATH
+        value: /var/data/vacina_ja.db
+      - key: CORS_ORIGIN
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: ADMIN_DEFAULT_PASSWORD
+        sync: false
+      - key: ENFERMEIRO_DEFAULT_PASSWORD
+        sync: false
+      - key: EXPOSE_RESET_PASSWORD
+        value: "false"
+      - key: NIF_LOOKUP_API_URL
+        sync: false
+      - key: NIF_LOOKUP_API_KEY
+        sync: false
+      - key: NIF_LOOKUP_TIMEOUT_MS
+        value: "7000"
+    disk:
+      name: vacina-ja-data
+      mountPath: /var/data
+      sizeGB: 1
