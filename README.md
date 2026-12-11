@@ -1,105 +1,117 @@
 # Vacina Já — Backend (API)
 
-API Node/Express + SQLite (better-sqlite3) para o sistema de gestão de vacinação **Vacina Já** (MINSA/Angola).
-O frontend é servido separadamente (Vercel). Esta pasta é a **única** necessária para o backend no Render.
+API do sistema **Vacina Já** (gestão de vacinação, contexto Angola/MINSA).
+
+- **Stack:** Node.js + Express + TypeScript + SQLite (`better-sqlite3`)
+- **Papel:** fonte de verdade para autenticação, validações clínicas, stock, relatórios e consulta pública do cartão por BI
+- **Deploy alvo:** Render (Web Service + Disk)
+
+## Funcionalidades
+
+- Autenticação (`/api/auth/*`) e gestão de utilizadores (admin)
+- Pacientes com validação estrita do BI angolano
+- Consulta de BI/NIF por endpoint (`/api/lookup/bi/:bi`) com adaptador configurável
+- Catálogo de vacinas (PAV/MINSA), administração com regras de elegibilidade
+- Stock FIFO (lotes/frascos/doses/validade), desperdício e alertas
+- Dashboard, alertas e relatórios (diário/mensal/histórico/desperdício/cobertura)
+- **Consulta pública** do cartão por BI: `GET /api/public/cartao/:bi` (sem autenticação)
+- Backup da base (admin): `GET /api/system/backup`
+
+## Regras principais (servidor)
+
+### BI angolano (obrigatório)
+- Formato aceito: `^\d{9}[A-Z]{2}\d{3}$` (14 caracteres)
+- Exemplo válido: `006151112LA041`
+- Letras minúsculas, espaços, hífens, símbolos ou tamanho inválido são rejeitados com: **`número do bilhete incorrecto`**
+
+### Vacinação / MINSA
+- Vacinas de gravidez (`gravida`): apenas sexo feminino, idade >= 10 anos e `gravida = 1`
+- Rotavírus: 1ª dose até 4 meses; 2ª dose até 7 meses
+- BCG: bloqueada a partir de 1 ano
+- Pentavalente/Pneumo: não iniciar após 2 anos
+- Vitamina A: apenas >= 6 meses
+- Bloqueio de dose duplicada no mesmo dia
+- Stock decrementado de forma transacional (FIFO)
+
+## Requisitos
+
+- Node.js 20+
 
 ## Executar localmente
 
 ```bash
 npm install
-copy .env.example .env
+cp .env.example .env
 npm run dev
 ```
 
-- API local: `http://localhost:3001` (ou `PORT` definido no `.env`)
+- API: `http://localhost:3001` (ou `PORT` do `.env`)
 - Health check: `GET /api/health`
-- Build de produção: `npm run build` → `npm start`
+- Build produção: `npm run build`
+- Arranque produção: `npm run start`
 
 ## Variáveis de ambiente
 
-| Variável | Descrição |
-| --- | --- |
-| `PORT` | Porta do servidor (Render injeta automaticamente). |
-| `DATABASE_PATH` | Caminho do SQLite. No Render use `/var/data/vacina_ja.db`. |
-| `CORS_ORIGIN` | Origens permitidas, separadas por vírgula (ex.: `https://app.vercel.app`). |
-| `SESSION_SECRET` | Chave secreta (obrigatória em produção). |
-| `ADMIN_DEFAULT_PASSWORD` | Password inicial do utilizador `admin`. |
-| `ENFERMEIRO_DEFAULT_PASSWORD` | Password inicial do utilizador `enfermeiro`. |
-| `EXPOSE_RESET_PASSWORD` | `true` apenas em desenvolvimento para devolver a password temporária. |
-| `NIF_LOOKUP_API_URL` | URL do fornecedor de consulta NIF/AGT (ex.: `https://api.fornecedor.ao/nif`). Sem esta variável, a consulta automática fica desativada e o sistema pede preenchimento manual. |
-| `NIF_LOOKUP_API_KEY` | API key enviada como `Authorization: Bearer <key>`. |
-| `NIF_LOOKUP_TIMEOUT_MS` | Timeout da consulta externa (por omissão `7000`). |
-| `NIF_LOOKUP_PROVIDER` | Identificador do fornecedor (`auto` por omissão). |
+| Variável | Obrigatória | Descrição |
+|---|---:|---|
+| `PORT` | não | Porta do servidor (Render define automaticamente) |
+| `NODE_ENV` | sim (prod) | `production` no Render |
+| `DATABASE_PATH` | sim (prod) | Caminho do SQLite. No Render: `/var/data/vacina_ja.db` |
+| `CORS_ORIGIN` | sim | Origem(ens) do frontend, separadas por vírgula. Ex.: `https://seu-front.vercel.app` |
+| `SESSION_SECRET` | sim (prod) | Segredo da aplicação/sessão |
+| `ADMIN_DEFAULT_PASSWORD` | sim | Password inicial do utilizador `admin` |
+| `ENFERMEIRO_DEFAULT_PASSWORD` | sim | Password inicial do utilizador `enfermeiro` |
+| `EXPOSE_RESET_PASSWORD` | não | `true` só em desenvolvimento |
+| `NIF_LOOKUP_API_URL` | não | URL do fornecedor autorizado para consulta BI/NIF (AGT) |
+| `NIF_LOOKUP_API_KEY` | não | Chave do fornecedor (Bearer) |
+| `NIF_LOOKUP_TIMEOUT_MS` | não | Timeout da consulta externa (default `7000`) |
+| `NIF_LOOKUP_PROVIDER` | não | Nome do fornecedor (default `auto`) |
 
-> **Importante:** a AGT não disponibiliza uma API pública gratuita e documentada de consulta de contribuintes.
-> O endpoint `/api/lookup/bi/:bi` foi desenhado com um adaptador configurável. Se não houver fornecedor
-> autorizado configurado, devolve `found: false` com uma mensagem clara para preenchimento manual — nunca
-> inventa dados.
+> **AGT/NIF:** não existe API pública gratuita documentada para consulta automática. Sem `NIF_LOOKUP_API_URL`, o endpoint de lookup responde `found:false` e o frontend pede preenchimento manual (sem inventar dados).
 
-## Deploy no Render
+## Deploy no Render (passo a passo)
 
-1. Crie um **Web Service** com `rootDir: backend` (ou use o `render.yaml` incluído).
-2. Build Command: `npm install && npm run build`
-3. Start Command: `npm run start`
-4. Adicione um **Disk** em `/var/data` (para persistir o SQLite).
-5. Defina as variáveis:
+1. No Render, cria **New +** → **Web Service** e liga o repositório `vacinaja-BackEnde`.
+2. Configura:
+   - **Root Directory:** `.` (raiz do repo) / ou `backend` se usar monorepo
+   - **Runtime:** Node
+   - **Build Command:** `npm install && npm run build`
+   - **Start Command:** `npm run start`
+3. Adiciona um **Disk**:
+   - **Mount Path:** `/var/data`
+   - **Size:** 1 GB (ou o necessário)
+4. Define as variáveis de ambiente:
    - `NODE_ENV=production`
    - `DATABASE_PATH=/var/data/vacina_ja.db`
-   - `CORS_ORIGIN=https://SEU-FRONT.vercel.app`
-   - `SESSION_SECRET` (forte)
-   - `ADMIN_DEFAULT_PASSWORD` / `ENFERMEIRO_DEFAULT_PASSWORD` (fortes)
+   - `CORS_ORIGIN=https://SEU-FRONT.vercel.app` (URL real da Vercel)
+   - `SESSION_SECRET=` (valor forte)
+   - `ADMIN_DEFAULT_PASSWORD=` (valor forte)
+   - `ENFERMEIRO_DEFAULT_PASSWORD=` (valor forte)
    - `EXPOSE_RESET_PASSWORD=false`
-   - (Opcional) `NIF_LOOKUP_API_URL` / `NIF_LOOKUP_API_KEY`
+   - (opcional) `NIF_LOOKUP_API_URL` / `NIF_LOOKUP_API_KEY`
+5. Faz deploy e testa:
+   - `https://SUA-API.onrender.com/api/health` → deve responder `{ "status": "ok" ... }`
 
-O servidor escuta em `0.0.0.0` para funcionar em containers/Render.
-
-## Regras de negócio aplicadas no servidor (fonte de verdade)
-
-### Bilhete de Identidade (BI) angolano
-- Formato oficial: **14 caracteres** = `9 dígitos + 2 letras MAIÚSCULAS da província + 3 dígitos`.
-- Exemplo válido: `006151112LA041`.
-- São **rejeitados** com `Número do bilhete incorrecto`: letras minúsculas, espaços, hífens, acentos,
-  símbolos, comprimento diferente de 14 ou blocos numéricos inválidos.
-- O BI de pessoa singular é também o **NIF** (Lei n.º 4/09 e Lei n.º 3/21).
-
-### Vacinação
-- Vacinas do grupo `gravida` (ou com "grávida" no nome): **apenas** sexo feminino, idade ≥ 10 anos e `gravida = 1`.
-- Vacinas do grupo `mif`: apenas sexo feminino, idade ≥ 10 e, para Td/ATT, ≥ 15 anos.
-- O backend rejeita homens e crianças em vacinas de gravidez.
-- Rotavírus: 1.ª dose até aos 4 meses; 2.ª dose até aos 7 meses.
-- BCG: bloqueada a partir de 1 ano.
-- Pentavalente/Pneumo: não iniciar após os 2 anos.
-- Vitamina A: apenas ≥ 6 meses.
-- Idade mínima/máxima e total de doses definidos por vacina.
-- Bloqueio de dose duplicada no mesmo dia.
-- Stock em FIFO, decremento transacional de doses e abertura automática de frascos.
-
-### Vacinas semeadas (PAV/MINSA — Cartão de Vacinação)
-BCG, Hepatite B, Polio Oral (VPO), Polio Injetável (VPI), Pentavalente, Pneumo 13, Rotavírus,
-Malária (RTS,S/AS01), Vitamina A, Sarampo Rubéola, Febre Amarela, Albendazol,
-Tétano-difteria (Td, MIF) e Tétano-difteria (Gestante).
+> O servidor escuta em `0.0.0.0` e usa `process.env.PORT` (compatível com Render).
 
 ## Endpoints principais
 
-- Auth: `POST /api/auth/login`, `/api/auth/register`, `/api/auth/first-access`, `/api/auth/forgot-password`
-- Utilizadores: `GET/POST /api/users` (admin), `PUT/DELETE /api/users/:id` (admin), `/api/users/profile/:id`
-- Pacientes: `GET/POST /api/pacientes`, `GET/PUT/DELETE /api/pacientes/:id`
-- Consulta BI/NIF: `GET /api/lookup/bi/:bi`
-- Vacinas: `GET/POST /api/vacinas`, `PUT/DELETE /api/vacinas/:id` (admin)
-- Vacinação: `POST /api/administrar`
-- Stock: `GET /api/stock`, `GET /api/stock/history`, `POST /api/stock/entrada`, `PUT/DELETE /api/stock/:id`, `POST /api/stock/waste`
-- Painel/alertas: `GET /api/dashboard/stats`, `GET /api/dashboard/recent`, `GET /api/alerts`
-- Relatórios: `/api/reports/daily`, `/api/reports/monthly`, `/api/reports/patient-history/:id`, `/api/reports/waste`, `/api/reports/coverage`
-- Backup: `GET /api/system/backup` (admin)
-
-## Autenticação
-
-O frontend envia o cabeçalho `x-user-id` em todos os pedidos autenticados.
-O backend valida o utilizador, o estado da conta e, quando aplicável, o perfil de administrador.
+- **Auth:** `POST /api/auth/login`, `/register`, `/first-access`, `/forgot-password`
+- **Utilizadores (admin):** `GET/POST /api/users`, `PUT/DELETE /api/users/:id`
+- **Perfil:** `PUT /api/users/profile/:id`
+- **Pacientes:** `GET/POST /api/pacientes`, `GET/PUT/DELETE /api/pacientes/:id`
+- **Consulta BI (interno):** `GET /api/lookup/bi/:bi` (auth)
+- **Consulta pública cartão:** `GET /api/public/cartao/:bi` (público)
+- **Vacinas:** `GET/POST /api/vacinas`, `PUT/DELETE /api/vacinas/:id` (admin)
+- **Vacinação:** `POST /api/administrar`
+- **Stock:** `GET /api/stock`, `GET /api/stock/history`, `POST /api/stock/entrada`, `PUT/DELETE /api/stock/:id`, `POST /api/stock/waste`
+- **Dashboard/Alertas:** `GET /api/dashboard/stats`, `GET /api/dashboard/recent`, `GET /api/alerts`
+- **Relatórios:** `/api/reports/daily`, `/monthly`, `/patient-history/:id`, `/waste`, `/coverage`
+- **Backup:** `GET /api/system/backup` (admin)
 
 ## Notas de segurança
 
-- Passwords são comparadas em texto simples no esquema atual (compatibilidade com a base existente).
-  Para produção real, migrar para `bcrypt`/`argon2` e tokens de sessão assinados.
-- Configure `CORS_ORIGIN` com o domínio exato do frontend.
-- Nunca exponha `NIF_LOOKUP_API_KEY` no frontend.
+- Autenticação atual por `x-user-id` (simples, compatível com o frontend atual). Para produção real, migrar para sessão/JWT assinada.
+- Passwords no esquema atual em texto simples (compatibilidade). Para produção real, migrar para `bcrypt`/`argon2`.
+- Configurar `CORS_ORIGIN` com o domínio real do frontend.
+- Nunca expor `NIF_LOOKUP_API_KEY` no frontend.
