@@ -662,115 +662,158 @@ async function startServer() {
 
   // Consulta de dados por BI/NIF (preenchimento automatico do cadastro)
   
-async function lookupAgtPortal(bi: string) {
-  const pageUrl = 'https://portaldocontribuinte.minfin.gov.ao/consultar-nif-do-contribuinte';
-  const getRes = await fetch(pageUrl, { headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'text/html' } });
-  const html = await getRes.text();
-  const viewStateMatch = html.match(/name="javax\.faces\.ViewState"[^>]*value="([^"]+)"/);
-  const formActionMatch = html.match(/<form id="j_id_2x"[^>]*action="([^"]*)"/);
-  const btnMatch = html.match(/name="(j_id_2x:j_id_[^"]+)"[^>]*class="ui-button/);
-  if (!viewStateMatch) return { found: false, manual: true, message: 'N?o foi poss?vel iniciar consulta no portal AGT. Preencha manualmente.' };
-  const viewState = viewStateMatch[1];
-  const action = formActionMatch ? new URL(formActionMatch[1], pageUrl).toString() : pageUrl;
-  const btn = btnMatch ? btnMatch[1] : 'j_id_2x:j_id_34';
 
-  const body = new URLSearchParams();
-  body.set('javax.faces.partial.ajax', 'true');
-  body.set('javax.faces.source', btn);
-  body.set('javax.faces.partial.execute', 'j_id_2x');
-  body.set('javax.faces.partial.render', 'showpanelNIF');
-  body.set(btn, btn);
-  body.set('j_id_2x', 'j_id_2x');
-  body.set('j_id_2x:txtNIFNumber', bi);
-  body.set('j_id_2x_SUBMIT', '1');
-  body.set('javax.faces.ViewState', viewState);
+  async function lookupAgtPortal(bi: string) {
+    const pageUrl = 'https://portaldocontribuinte.minfin.gov.ao/consultar-nif-do-contribuinte';
+    const jar: string[] = [];
+    const pickCookies = (res: any) => {
+      const set = (typeof res.headers.getSetCookie === 'function')
+        ? res.headers.getSetCookie()
+        : (res.headers.get('set-cookie') ? [res.headers.get('set-cookie')] : []);
+      for (const c of set) {
+        const v = String(c || '').split(';')[0].trim();
+        if (v) jar.push(v);
+      }
+    };
+    const cookieHeader = () => jar.join('; ');
 
-  const postRes = await fetch(action, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-      'Faces-Request': 'partial/ajax',
-      'X-Requested-With': 'XMLHttpRequest',
-      'User-Agent': 'Mozilla/5.0',
-      'Referer': pageUrl,
-    },
-    body: body.toString(),
-  });
-  const xml = await postRes.text();
-  const updates = Array.from(xml.matchAll(/<update[^>]*><!\[CDATA\[([\s\S]*?)\]\]><\/update>/g)).map((m: any) => m[1]).join('\n');
-  const text = updates
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|tr|li|h\d|td|th)>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"')
-    .replace(/\s+\n/g, '\n').replace(/\n\s+/g, '\n').replace(/[ \t]{2,}/g, ' ')
-    .trim();
-
-  if (!text || /n[?a]o\s+foi\s+encontrad|inexistente|inv[?a]lido|nenhum registo/i.test(text)) {
-    return { found: false, manual: true, message: 'NIF n?o encontrado no portal AGT. Preencha os dados manualmente.', raw: text.slice(0,500) };
-  }
-  const pick = (labels: string[]) => {
-    for (const label of labels) {
-      const m = text.match(new RegExp(label + '\\s*:?\\s*([^\\n]+)', 'i'));
-      if (m && m[1]) return m[1].trim();
-    }
-    return '';
-  };
-  const nome = pick(['Nome Completo', 'Nome', 'Denomina??o', 'Denominacao', 'Firma', 'Nome/Raz?o Social']);
-  const nif = pick(['NIF', 'N?mero de Identifica??o Fiscal', 'Numero de Identificacao Fiscal']) || bi;
-  if (!nome) {
-    return { found: false, manual: true, message: 'Portal AGT consultado, mas n?o foi poss?vel extrair os dados automaticamente. Preencha manualmente.', raw: text.slice(0,800) };
-  }
-  return { found: true, source: 'agt_portal', bi, nif, nome_completo: nome, raw_text: text.slice(0,800) };
-}
-
-app.get("/api/lookup/bi/:bi", authenticate, async (req, res) => {
-  const raw = String(req.params.bi || "").trim().toUpperCase();
-  const bi = normalizeBI(raw);
-  const biCheck = validateAngolanBI(bi);
-  if (!biCheck.ok) {
-    return res.status(400).json({ found: false, error: biCheck.error || "n?mero do bilhete incorrecto" });
-  }
-
-  const local = await dbGet("SELECT id, bi, nome_completo, data_nascimento, genero, provincia, municipio, telefone FROM pacientes WHERE bi = ?", [bi]) as any;
-  if (local) {
-    return res.json({
-      found: true,
-      source: "local",
-      patient_id: local.id,
-      bi,
-      nif: bi,
-      nome_completo: local.nome_completo,
-      data_nascimento: local.data_nascimento,
-      genero: local.genero,
-      provincia: local.provincia || biCheck.provincia || "",
-      municipio: local.municipio || "",
-      telefone: local.telefone || "",
+    const getRes = await fetch(pageUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'pt-PT,pt;q=0.9,en;q=0.8',
+      }
     });
+    pickCookies(getRes);
+    const html = await getRes.text();
+
+    const viewState = (html.match(/name="javax\.faces\.ViewState"[^>]*value="([^"]*)"/i) || [,''])[1];
+    if (!viewState) {
+      return { found: false, manual: true, message: 'N?o foi poss?vel iniciar consulta no portal AGT (ViewState). Tente novamente ou preencha manualmente.' };
+    }
+
+    const formAction = (html.match(/<form[^>]*id="[^"]*"[^>]*action="([^"]*)"/i) || html.match(/action="([^"]*consultar-nif[^"]*)"/i) || [,''])[1];
+    const action = formAction ? new URL(formAction.replace(/&amp;/g, '&'), pageUrl).toString() : pageUrl;
+
+    // discover input/button names from HTML
+    const inputName = (html.match(/name="([^"]*txtNIF[^"]*)"/i) || [,'j_id_2x:txtNIFNumber'])[1];
+    const formId = (html.match(/id="(j_id_[^"]+)"[^>]*>[\s\S]*?txtNIF/i) || [,'j_id_2x'])[1];
+    // try to find the consultar button name
+    const btnName = (html.match(/name="([^"]+)"[^>]*[^>]*Consultar/i) || html.match(/name="(j_id_[^"]+)"[^>]*value="Consultar"/i) || [,''])[1];
+
+    const body = new URLSearchParams();
+    body.set('javax.faces.partial.ajax', 'true');
+    body.set('javax.faces.source', btnName || `${formId}:j_id_34`);
+    body.set('javax.faces.partial.execute', formId);
+    body.set('javax.faces.partial.render', 'showpanelNIF showpanelNIF2');
+    body.set(btnName || `${formId}:j_id_34`, btnName || `${formId}:j_id_34`);
+    body.set(formId, formId);
+    body.set(inputName, bi);
+    body.set(`${formId}_SUBMIT`, '1');
+    body.set('javax.faces.ViewState', viewState);
+
+    const postRes = await fetch(action, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'Faces-Request': 'partial/ajax',
+        'X-Requested-With': 'XMLHttpRequest',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'application/xml, text/xml, */*; q=0.01',
+        'Accept-Language': 'pt-PT,pt;q=0.9,en;q=0.8',
+        'Referer': pageUrl,
+        'Origin': 'https://portaldocontribuinte.minfin.gov.ao',
+        ...(cookieHeader() ? { 'Cookie': cookieHeader() } : {}),
+      },
+      body
+    });
+    pickCookies(postRes);
+    const text = await postRes.text();
+
+    // Some responses come as XML CDATA with HTML inside
+    const decoded = text
+      .replace(/<!\[CDATA\[/g, '')
+      .replace(/\]\]>/g, '')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'");
+
+    // detect not found
+    if (/n[?a]o\s+foi\s+encontrad|inexistente|sem\s+regist|n[?a]o\s+existe/i.test(decoded)) {
+      return { found: false, manual: true, message: 'NIF/n? de bilhete n?o encontrado no portal AGT. Preencha os dados manualmente.', raw: decoded.slice(0, 500) };
+    }
+
+    // try extract name
+    const nomePatterns = [
+      /Nome\s*:?\s*<\/[^>]+>\s*<[^>]+>\s*([^<]{3,120})/i,
+      /Nome\s+Completo\s*:?\s*<\/[^>]+>\s*<[^>]+>\s*([^<]{3,120})/i,
+      /Nome\s*:?\s*([A-Z????????????????][A-Z????????????????\s'.-]{2,120})/i,
+      /name="[^"]*nome[^"]*"[^>]*value="([^"]{3,120})"/i,
+      /<span[^>]*>([A-Z????????????????][A-Z????????????????\s'.-]{5,120})<\/span>/
+    ];
+    let nome = '';
+    for (const p of nomePatterns) {
+      const m = decoded.match(p);
+      if (m && m[1]) { nome = m[1].trim(); break; }
+    }
+    nome = nome.replace(/\s+/g, ' ').trim();
+
+    if (nome && nome.length >= 3) {
+      return { found: true, source: 'agt_portal', bi, nif: bi, nome_completo: nome, raw_text: decoded.slice(0, 800) };
+    }
+
+    // fallback: return raw snippet for debugging/manual
+    return { found: false, manual: true, message: 'Portal AGT consultado, mas n?o foi poss?vel extrair o nome automaticamente. Preencha manualmente.', raw: decoded.slice(0, 800) };
   }
 
-  // Consulta autom?tica pelo portal p?blico AGT (quando ativado)
-  if (env.nifLookupProvider === 'agt_portal' || env.nifLookupUrl === 'agt_portal') {
+  app.get("/api/lookup/bi/:bi", authenticate, async (req, res) => {
+    const raw = String(req.params.bi || "").trim().toUpperCase();
+    const bi = normalizeBI(raw);
+    const biCheck = validateAngolanBI(bi);
+    if (!biCheck.ok) {
+      return res.status(400).json({ found: false, error: biCheck.error || "n?mero do bilhete incorrecto" });
+    }
+
+    const local = await dbGet("SELECT id, bi, nome_completo, data_nascimento, genero, provincia, municipio, telefone FROM pacientes WHERE bi = ?", [bi]) as any;
+    if (local) {
+      return res.json({
+        found: true,
+        source: "local",
+        patient_id: local.id,
+        bi,
+        nif: bi,
+        nome_completo: local.nome_completo,
+        data_nascimento: local.data_nascimento,
+        genero: local.genero,
+        provincia: local.provincia || biCheck.provincia || "",
+        municipio: local.municipio || "",
+        telefone: local.telefone || "",
+      });
+    }
+
+  // Consulta autom?tica pelo portal p?blico AGT (bot): padr?o quando n?o h? API externa configurada
+  const useAgtPortal = env.nifLookupProvider === 'agt_portal'
+    || env.nifLookupUrl === 'agt_portal'
+    || (!env.nifLookupUrl && (env.nifLookupProvider === 'auto' || !env.nifLookupProvider));
+  if (useAgtPortal) {
     try {
       const result = await lookupAgtPortal(bi);
       return res.json(result);
     } catch (err: any) {
-      return res.json({ found: false, source: 'agt_portal', bi, nif: bi, manual: true, message: 'Falha ao consultar portal AGT. Tente novamente ou preencha manualmente.' });
+      return res.json({
+        found: false,
+        source: 'agt_portal',
+        bi,
+        nif: bi,
+        manual: true,
+        message: 'Falha ao consultar portal AGT. Tente novamente ou preencha manualmente.',
+        portal_url: 'https://portaldocontribuinte.minfin.gov.ao/consultar-nif-do-contribuinte'
+      });
     }
   }
 
-  if (!env.nifLookupUrl) {
-    return res.json({
-      found: false,
-      source: "none",
-      bi,
-      nif: bi,
-      manual: true,
-      message: 'Consulta autom?tica AGT/NIF n?o configurada. Preencha os dados manualmente ou consulte no Portal do Contribuinte: https://portaldocontribuinte.minfin.gov.ao/consultar-nif-do-contribuinte',
-    });
-  }
 
   // Consulta externa configurada por NIF_LOOKUP_API_URL / NIF_LOOKUP_API_KEY.
   try {
