@@ -321,11 +321,7 @@ function validatePatientData(data: any): string | null {
     return 'Sexo invalido.';
   }
   const biValue = data.numero_identificacao ? String(data.numero_identificacao).trim() : '';
-  if (!biValue) {
-    if (age.years >= 8) {
-      return 'N? do bilhete ? obrigat?rio para pessoas com 8 anos ou mais.';
-    }
-  } else {
+  if (biValue) {
     const bi = validateAngolanBI(biValue);
     if (!bi.ok) return bi.error || 'N?mero do bilhete incorrecto.';
   }
